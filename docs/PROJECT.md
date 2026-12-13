@@ -10,7 +10,7 @@
 
 ## Current state
 
-- v0.1.0 is packaged locally; GitHub publication is the remaining step of T-001.
+- v0.1.0 is published at <https://github.com/Vlad175cm/subagent-auto-opencode>.
 - The repository contains the skill, three agents, an installer, a self-check script, bilingual READMEs, and these docs.
 - The installer was tested in isolated `OPENCODE_CONFIG_DIR` directories: first install, repeated install, backup on conflict, stale block replacement, malformed marker refusal, `--dry-run`, `--help`, unknown option, symlinked file/agents-directory/config-directory refusal, and relative/root path rejection.
 - The source skill and agents are the same files used in the author's global OpenCode config.

@@ -6,8 +6,8 @@
 
 ## DOING
 
-- [ ] **T-001** Package and publish v0.1.0 — started 2026-12-13 — plan: internal (not published) — CHANGELOG: 2026-12.
+- None.
 
 ## DONE
 
-- None.
+- [x] **T-001** Package and publish v0.1.0 — completed 2026-12-13 — plan: internal (not published) — CHANGELOG: 2026-12.
