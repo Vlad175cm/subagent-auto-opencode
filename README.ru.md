@@ -22,9 +22,9 @@
 | Компонент | Роль | Edit | Shell | Commit |
 |---|---|---|---|---|
 | Скил `subagent-orchestration` | Маршрутизирует работу и ведёт цикл ревью | — | — | — |
-| `implementer` | Пишет и чинит код, гоняет тесты | да | да, кроме commit/push | нет |
+| `implementer` | Пишет и чинит код, гоняет тесты | да | да, кроме commit/push/add/stage/reset/stash | нет |
 | `reviewer` | Read-only ревью с блокирующими findings | нет | нет | нет |
-| `debugger` | Read-only диагностика root cause | нет | да, кроме commit/push | нет |
+| `debugger` | Диагностика root cause; shell только для воспроизведения | нет | да, кроме commit/push, разрушительных Git, rm/mv/sed -i/perl -pi | нет |
 
 В скиле также есть шаблоны брифов для каждой роли, лимит в три раунда фиксов и список отговорок, из-за которых агент обычно пропускает ревью.
 
@@ -68,13 +68,16 @@ cd subagent-auto-opencode
 opencode reload
 ```
 
+По умолчанию установщик использует `${XDG_CONFIG_HOME:-$HOME/.config}/opencode`.
+
 `install.sh`:
 
-- копирует три агента в `~/.config/opencode/agents/`;
-- копирует скил в `~/.config/opencode/skills/subagent-orchestration/`;
-- дописывает правило делегирования в `~/.config/opencode/AGENTS.md` между маркерами;
+- копирует три агента в `agents/` конфига;
+- копирует скил в `skills/subagent-orchestration/` конфига;
+- добавляет или обновляет правило в `AGENTS.md` между маркерами;
 - делает `.bak.<timestamp>` для каждого изменяемого файла;
-- пропускает блок в `AGENTS.md`, если скил уже упомянут, поэтому повторные запуски не дублируют его.
+- отказывается писать в симлинки, поэтому для stow/chezmoi нужна ручная установка;
+- пропускает неизменённый блок и заменяет устаревший, поэтому повторные запуски не дублируют его.
 
 Опции:
 
@@ -87,18 +90,25 @@ OPENCODE_CONFIG_DIR=/path/to/opencode-config ./install.sh
 Ручная установка, если хотите контролировать каждый шаг:
 
 ```bash
-mkdir -p ~/.config/opencode/agents
-cp agents/*.md ~/.config/opencode/agents/
+CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"
 
-mkdir -p ~/.config/opencode/skills/subagent-orchestration
+mkdir -p "$CONFIG_DIR/agents"
+cp agents/*.md "$CONFIG_DIR/agents/"
+
+mkdir -p "$CONFIG_DIR/skills/subagent-orchestration"
 cp skills/subagent-orchestration/SKILL.md \
-  ~/.config/opencode/skills/subagent-orchestration/
+  "$CONFIG_DIR/skills/subagent-orchestration/"
 
-cat AGENTS.snippet.md >> ~/.config/opencode/AGENTS.md
+if ! grep -q "subagent-orchestration" "$CONFIG_DIR/AGENTS.md" 2>/dev/null; then
+  touch "$CONFIG_DIR/AGENTS.md"
+  printf '\n' >> "$CONFIG_DIR/AGENTS.md"
+  cat AGENTS.snippet.md >> "$CONFIG_DIR/AGENTS.md"
+fi
+
 opencode reload
 ```
 
-Ручной путь не делает бэкапы. Если у вас уже есть свои правила, сначала сохраните `AGENTS.md`.
+Ручной путь не делает бэкапы, а `cp agents/*.md` перезаписывает существующие файлы с теми же именами. Сначала сохраните свои агенты и `AGENTS.md`. Добавляйте сниппет только один раз или используйте установщик с маркерами на уже управляемом конфиге.
 
 ## Использование
 
@@ -173,10 +183,11 @@ subagent-orchestration
 bash scripts/check.sh
 ```
 
-E2E smoke-тест:
+E2E smoke-тест. Нужны `jq`, `python3` и настроенный Git identity:
 
 ```bash
-mkdir -p /tmp/opencode/subagent-check && cd /tmp/opencode/subagent-check
+WORK="$(mktemp -d)"
+cd "$WORK"
 git init -q
 printf 'def greet(name):\n    return "Hello, " + name\n' > app.py
 printf 'import unittest\nfrom app import greet\n\nclass T(unittest.TestCase):\n    def test_g(self):\n        self.assertEqual(greet("World"), "Hello, World")\n' > test_app.py
@@ -185,7 +196,13 @@ git add . && git commit -qm baseline
 opencode run --auto --format json \
   "Добавь функцию farewell(name) с unittest-тестом и прогони python3 -m unittest" > out.json
 
-jq -r 'select(.type=="tool_use") | [.part.tool, (.part.state.input.agent // "")] | @tsv' out.json | grep subagent
+ROWS="$(jq -r 'select(.type=="tool_use") | [.part.tool, (.part.state.input.agent // "")] | @tsv' out.json \
+  | awk -F '\t' '$1=="subagent" && ($2=="implementer" || $2=="reviewer")')"
+
+test "$(printf '%s\n' "$ROWS" | grep -c .)" -eq 2
+test "$(printf '%s\n' "$ROWS" | sed -n '1p')" = $'subagent\timplementer'
+test "$(printf '%s\n' "$ROWS" | sed -n '2p')" = $'subagent\treviewer'
+test "$(git log --oneline | wc -l)" -eq 1
 ```
 
 Ожидаемо: `subagent implementer`, затем `subagent reviewer`; `git log --oneline` по-прежнему показывает один baseline-коммит.
@@ -194,42 +211,65 @@ jq -r 'select(.type=="tool_use") | [.part.tool, (.part.state.input.agent // "")]
 
 Субагенты не в песочнице. Прочитайте это до установки.
 
-- `implementer` имеет полный доступ к файлам и shell. Ему запрещено коммитить, пушить и стейджить, а права deny `git commit*` и `git push*` это подкрепляют, но менять файлы в рабочем дереве он может.
-- `reviewer` не имеет прав на edit и shell. Diff, список untracked-файлов и вывод тестов ему передаёт координатор.
-- `debugger` может запускать команды для воспроизведения, но не может править tracked-файлы и коммитить.
+- `implementer` имеет полный доступ к файлам и shell. Ему запрещено коммитить, пушить и стейджить, а права deny `git commit*`, `git push*`, `git add*`, `git stage*` и `git reset*` это подкрепляют, но менять файлы в рабочем дереве он может.
+- `reviewer` не имеет прав на edit и shell. Он также deny-ит чтение `.env`, `grep`, `glob`, внешние каталоги, Code Mode `execute`, `webfetch` и `websearch`. Diff, список untracked-файлов и вывод тестов ему передаёт координатор.
+- `debugger` не может править через edit-инструменты и не должен менять tracked-файлы. Он может запускать shell для воспроизведения, но разрушительные Git-команды, `rm`, `mv`, `sed -i` и `perl -pi` запрещены. Shell — не песочница: список запретов снижает риск, но не доказывает read-only поведение.
 - Никогда не передавайте субагентам секреты, токены, содержимое `.env` и приватные ключи. Бриф уходит в дочернюю сессию.
 - Смотрите diff перед коммитом. Пайплайн снижает риск, но не отменяет человеческое суждение.
-- Скил и правила — это инструкции модели, а не жёсткий hook. Модель всё ещё может их проигнорировать. В репозитории есть проверки ожидаемой маршрутизации, но поведение зависит от используемой модели.
+- Скил и правила — это инструкции модели, а не жёсткий hook. Модель всё ещё может их проигнорировать. `scripts/check.sh` проверяет пакет и установщик, но не запускает модель. Маршрутизация проверена ручным smoke-тестом, автоматический E2E запланирован в T-002.
 
-`install.sh` пишет только внутри `~/.config/opencode` (или `OPENCODE_CONFIG_DIR`), делает бэкапы и не использует `sudo` и сеть.
+`install.sh` пишет только внутри `${XDG_CONFIG_HOME:-$HOME/.config}/opencode` (или `OPENCODE_CONFIG_DIR`), делает бэкапы, отказывается писать в симлинки и не использует `sudo` и сеть.
 
 ## Совместимость
 
 - Только OpenCode V2. Конфигурация V1 не тестировалась.
 - Модель не зафиксирована. Субагенты наследуют модель родительской сессии.
-- Linux и macOS поддерживаются. На Windows скрипты можно запускать через WSL.
-- Скил ссылается на опциональные superpowers-скилы:
+- Linux и macOS поддерживаются. На Windows WSL подходит только если сам OpenCode запущен внутри WSL: установщик пишет в WSL-home, а не в профиль Windows.
+- Скил ссылается на опциональные скилы; базовый цикл работает и без них:
+  - `task-understanding`
   - `requesting-code-review`
   - `subagent-driven-development`
   - `systematic-debugging`
   - `dispatching-parallel-agents`
 
-Базовый цикл работает и без них. Ссылки ведут на более глубокие workflow, а не на обязательные зависимости.
+Ссылки ведут на более глубокие workflow, а не на обязательные зависимости. Если `task-understanding` нет, скил откатывается к обычной классификации.
 
 ## Откат
 
-```bash
-rm -f ~/.config/opencode/agents/reviewer.md
-rm -f ~/.config/opencode/agents/debugger.md
-rm -f ~/.config/opencode/agents/implementer.md
-rm -rf ~/.config/opencode/skills/subagent-orchestration
-```
-
-Затем восстановите `AGENTS.md` из `.bak.<timestamp>`, созданного `install.sh`, и выполните:
+Установщик делает бэкап каждого перезаписанного файла. Если до установки у вас были свои агенты, восстановите их из самых старых бэкапов: в них состояние до установки. Если `AGENTS.md` не существовал до установки, удалите размеченный блок, а не восстанавливайте бэкап.
 
 ```bash
+CONFIG_DIR="${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}"
+
+# 1. Удалить установленные файлы. Папку скила не удаляйте, если в ней есть другие файлы.
+rm -f "$CONFIG_DIR/agents/reviewer.md"
+rm -f "$CONFIG_DIR/agents/debugger.md"
+rm -f "$CONFIG_DIR/agents/implementer.md"
+rm -f "$CONFIG_DIR/skills/subagent-orchestration/SKILL.md"
+rmdir "$CONFIG_DIR/skills/subagent-orchestration" 2>/dev/null || true
+
+# 2. Восстановить самый старый бэкап: это состояние до установки и апгрейдов.
+for f in agents/reviewer.md agents/debugger.md agents/implementer.md; do
+  backup="$(ls -1tr "$CONFIG_DIR/$f".bak.* 2>/dev/null | head -1 || true)"
+  [ -n "$backup" ] && cp "$backup" "$CONFIG_DIR/$f"
+done
+
+backup="$(ls -1tr "$CONFIG_DIR/skills/subagent-orchestration/SKILL.md".bak.* 2>/dev/null | head -1 || true)"
+[ -n "$backup" ] && cp "$backup" "$CONFIG_DIR/skills/subagent-orchestration/SKILL.md"
+
+# 3. Восстановить AGENTS.md из бэкапа или удалить размеченный блок, если бэкапа нет.
+backup="$(ls -1tr "$CONFIG_DIR/AGENTS.md".bak.* 2>/dev/null | head -1 || true)"
+if [ -n "$backup" ]; then
+  cp "$backup" "$CONFIG_DIR/AGENTS.md"
+else
+  perl -0pi -e 's/<!-- subagent-auto-opencode:begin -->.*?<!-- subagent-auto-opencode:end -->\n?//s' "$CONFIG_DIR/AGENTS.md"
+  [ -s "$CONFIG_DIR/AGENTS.md" ] || rm -f "$CONFIG_DIR/AGENTS.md"
+fi
+
 opencode reload
 ```
+
+`install.sh` отказывается писать в симлинки и симлинкованные родительские папки, поэтому для stow/chezmoi откатывайте копию в своём dotfiles-репозитории.
 
 ## Структура репозитория
 

@@ -28,7 +28,7 @@ Do not use it for:
 
 When unsure, treat the change as non-trivial and delegate. One extra review costs less than a regression. "Trivial" means the behavior does not change; a one-line fix that changes behavior is not trivial. The user may explicitly ask you to work inline; that overrides the pipeline, and you should say so when reporting.
 
-If the request is vague or large, use `task-understanding` first. This skill starts once there is a task to implement.
+If the request is vague or large and `task-understanding` is available, use it first. This skill starts once there is a task to implement.
 
 ## Routing
 
@@ -120,9 +120,9 @@ Load the referenced skill when its situation matches. Do not copy its text here.
 
 | Agent | Edit | Shell | Commit | Output |
 |---|---|---|---|---|
-| `implementer` | yes | yes, except commit and push | no | changed files, tests, blockers |
+| `implementer` | yes | yes, except commit/push/add/stage/reset/stash | no | changed files, tests, blockers |
 | `reviewer` | no | no | no | verdict and findings |
-| `debugger` | no | yes, except commit and push | no | root cause and fix plan |
+| `debugger` | no | yes, except commit/push and destructive Git/file commands | no | root cause and fix plan |
 
 ## Common rationalizations
 

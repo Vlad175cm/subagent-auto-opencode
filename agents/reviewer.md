@@ -2,9 +2,6 @@
 description: Read-only code reviewer. Use after a non-trivial code change to get blocking findings with severity and file and line references.
 mode: subagent
 permissions:
-  - action: "*"
-    resource: "*"
-    effect: allow
   - action: edit
     resource: "*"
     effect: deny
@@ -15,6 +12,30 @@ permissions:
     resource: "*"
     effect: deny
   - action: question
+    resource: "*"
+    effect: deny
+  - action: read
+    resource: "*.env"
+    effect: deny
+  - action: read
+    resource: "*.env.*"
+    effect: deny
+  - action: webfetch
+    resource: "*"
+    effect: deny
+  - action: websearch
+    resource: "*"
+    effect: deny
+  - action: external_directory
+    resource: "*"
+    effect: deny
+  - action: execute
+    resource: "*"
+    effect: deny
+  - action: grep
+    resource: "*"
+    effect: deny
+  - action: glob
     resource: "*"
     effect: deny
 ---

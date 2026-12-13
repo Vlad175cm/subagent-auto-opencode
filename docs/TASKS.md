@@ -2,7 +2,7 @@
 
 ## TODO
 
-- [ ] **T-002** Add automated E2E validation for the installed package — created 2026-12-13 — plan: internal (not published). Needs a running OpenCode instance and a model; current `scripts/check.sh` is static only.
+- [ ] **T-002** Add automated model-level E2E validation for the installed package — created 2026-12-13 — plan: internal (not published). `scripts/check.sh` covers installer integration; a running OpenCode instance and a model are still needed for the routing test.
 
 ## DOING
 

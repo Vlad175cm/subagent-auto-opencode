@@ -22,9 +22,9 @@ This repository is the setup I use myself. It is not a framework and it does not
 | Component | Role | Edit | Shell | Commit |
 |---|---|---|---|---|
 | `subagent-orchestration` skill | Routes work and runs the review loop | — | — | — |
-| `implementer` | Writes and fixes code, runs tests | yes | yes, except commit/push | no |
+| `implementer` | Writes and fixes code, runs tests | yes | yes, except commit/push/add/stage/reset/stash | no |
 | `reviewer` | Read-only review with blocking findings | no | no | no |
-| `debugger` | Read-only root-cause diagnosis | no | yes, except commit/push | no |
+| `debugger` | Root-cause diagnosis; shell only for reproduction | no | yes, except commit/push, destructive Git, rm/mv/sed -i/perl -pi | no |
 
 The skill also includes brief templates for each role, a three-round fix limit, and a list of rationalizations that normally make an agent skip review.
 
@@ -68,13 +68,16 @@ cd subagent-auto-opencode
 opencode reload
 ```
 
+By default the installer uses `${XDG_CONFIG_HOME:-$HOME/.config}/opencode`.
+
 `install.sh`:
 
-- copies the three agents into `~/.config/opencode/agents/`;
-- copies the skill into `~/.config/opencode/skills/subagent-orchestration/`;
-- appends the delegation rule to `~/.config/opencode/AGENTS.md` between markers;
+- copies the three agents into the config's `agents/`;
+- copies the skill into the config's `skills/subagent-orchestration/`;
+- appends or updates the delegation rule in `AGENTS.md` between markers;
 - makes a `.bak.<timestamp>` copy of every file it changes;
-- skips the `AGENTS.md` block when the skill is already mentioned there, so repeated runs do not duplicate it.
+- refuses symlinked destinations, so stow/chezmoi users should use the manual install;
+- skips an unchanged block and replaces a stale one, so repeated runs do not duplicate it.
 
 Options:
 
@@ -87,18 +90,25 @@ OPENCODE_CONFIG_DIR=/path/to/opencode-config ./install.sh
 Manual install, if you prefer to control every step:
 
 ```bash
-mkdir -p ~/.config/opencode/agents
-cp agents/*.md ~/.config/opencode/agents/
+CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"
 
-mkdir -p ~/.config/opencode/skills/subagent-orchestration
+mkdir -p "$CONFIG_DIR/agents"
+cp agents/*.md "$CONFIG_DIR/agents/"
+
+mkdir -p "$CONFIG_DIR/skills/subagent-orchestration"
 cp skills/subagent-orchestration/SKILL.md \
-  ~/.config/opencode/skills/subagent-orchestration/
+  "$CONFIG_DIR/skills/subagent-orchestration/"
 
-cat AGENTS.snippet.md >> ~/.config/opencode/AGENTS.md
+if ! grep -q "subagent-orchestration" "$CONFIG_DIR/AGENTS.md" 2>/dev/null; then
+  touch "$CONFIG_DIR/AGENTS.md"
+  printf '\n' >> "$CONFIG_DIR/AGENTS.md"
+  cat AGENTS.snippet.md >> "$CONFIG_DIR/AGENTS.md"
+fi
+
 opencode reload
 ```
 
-The manual path does not create backups. Back up `AGENTS.md` first if you already have custom rules.
+The manual path does not create backups and `cp agents/*.md` overwrites existing files with the same names. Back up your existing agents and `AGENTS.md` first. Append the snippet only once, or use the marker-aware `install.sh` on a config you already manage.
 
 ## Usage
 
@@ -173,10 +183,11 @@ Repository self-check:
 bash scripts/check.sh
 ```
 
-End-to-end smoke test:
+End-to-end smoke test. It needs `jq`, `python3`, and a configured Git identity:
 
 ```bash
-mkdir -p /tmp/opencode/subagent-check && cd /tmp/opencode/subagent-check
+WORK="$(mktemp -d)"
+cd "$WORK"
 git init -q
 printf 'def greet(name):\n    return "Hello, " + name\n' > app.py
 printf 'import unittest\nfrom app import greet\n\nclass T(unittest.TestCase):\n    def test_g(self):\n        self.assertEqual(greet("World"), "Hello, World")\n' > test_app.py
@@ -185,7 +196,13 @@ git add . && git commit -qm baseline
 opencode run --auto --format json \
   "Add a farewell(name) function with a unittest test and run python3 -m unittest" > out.json
 
-jq -r 'select(.type=="tool_use") | [.part.tool, (.part.state.input.agent // "")] | @tsv' out.json | grep subagent
+ROWS="$(jq -r 'select(.type=="tool_use") | [.part.tool, (.part.state.input.agent // "")] | @tsv' out.json \
+  | awk -F '\t' '$1=="subagent" && ($2=="implementer" || $2=="reviewer")')"
+
+test "$(printf '%s\n' "$ROWS" | grep -c .)" -eq 2
+test "$(printf '%s\n' "$ROWS" | sed -n '1p')" = $'subagent\timplementer'
+test "$(printf '%s\n' "$ROWS" | sed -n '2p')" = $'subagent\treviewer'
+test "$(git log --oneline | wc -l)" -eq 1
 ```
 
 Expected: `subagent implementer`, then `subagent reviewer`; `git log --oneline` still has one baseline commit.
@@ -194,42 +211,65 @@ Expected: `subagent implementer`, then `subagent reviewer`; `git log --oneline` 
 
 The subagents are not sandboxed. Read this before installing.
 
-- `implementer` has full file and shell access. It is told not to commit, push, or stage, and the permissions deny `git commit*` and `git push*`, but it can still change files in the workspace.
-- `reviewer` has no edit and no shell permissions. It receives the diff, the untracked file list, and the test output from the coordinator.
-- `debugger` can run commands to reproduce a failure, but cannot edit tracked files or commit.
+- `implementer` has full file and shell access. It is told not to commit, push, or stage, and the permissions deny `git commit*`, `git push*`, `git add*`, `git stage*`, and `git reset*`, but it can still change files in the workspace.
+- `reviewer` has no edit and no shell permissions. It also denies `.env` reads, `grep`, `glob`, external directories, Code Mode `execute`, `webfetch`, and `websearch`. It receives the diff, the untracked file list, and the test output from the coordinator.
+- `debugger` cannot edit through the edit tools and is told not to modify tracked files. It can run shell commands to reproduce a failure, but destructive Git commands, `rm`, `mv`, `sed -i`, and `perl -pi` are denied. Shell is not a sandbox: the permission list reduces risk, it does not prove read-only behavior.
 - Never pass secrets, tokens, `.env` contents, or private keys to a subagent. The brief goes into a child session.
 - Review the diff before you commit. The pipeline reduces risk; it does not remove the need for human judgment.
-- The skill and rules are instructions to a model, not a hard hook. A model can still ignore them. The repository includes tests for the expected routing, but behavior depends on the model in use.
+- The skill and rules are instructions to a model, not a hard hook. A model can still ignore them. `scripts/check.sh` validates the package and the installer; it does not run the model. The routing behavior was smoke-tested manually, and automated E2E is planned in T-002.
 
-`install.sh` writes only inside `~/.config/opencode` (or `OPENCODE_CONFIG_DIR`), creates backups, and does not use `sudo` or the network.
+`install.sh` writes only inside `${XDG_CONFIG_HOME:-$HOME/.config}/opencode` (or `OPENCODE_CONFIG_DIR`), creates backups, refuses symlinked destinations, and does not use `sudo` or the network.
 
 ## Compatibility
 
 - OpenCode V2 only. V1 configuration was not tested.
 - No model is pinned. Subagents inherit the model of the parent session.
-- Linux and macOS are supported. Windows users can run the scripts through WSL.
-- The skill references optional superpowers skills:
+- Linux and macOS are supported. On Windows, WSL works only when OpenCode itself runs inside WSL; the installer writes to the WSL home, not to the Windows profile.
+- The skill references optional skills; the core loop works without them:
+  - `task-understanding`
   - `requesting-code-review`
   - `subagent-driven-development`
   - `systematic-debugging`
   - `dispatching-parallel-agents`
 
-The core loop works without them. The references point to deeper workflows, not required dependencies.
+The references point to deeper workflows, not required dependencies. If `task-understanding` is missing, the skill falls back to normal classification.
 
 ## Rollback
 
-```bash
-rm -f ~/.config/opencode/agents/reviewer.md
-rm -f ~/.config/opencode/agents/debugger.md
-rm -f ~/.config/opencode/agents/implementer.md
-rm -rf ~/.config/opencode/skills/subagent-orchestration
-```
-
-Then restore `AGENTS.md` from the `.bak.<timestamp>` file created by `install.sh` and run:
+The installer backs up every file it overwrites. If you had custom agents before installing, restore them from the oldest backups, which hold the pre-install state. If `AGENTS.md` did not exist before, remove the marked block instead of restoring a backup.
 
 ```bash
+CONFIG_DIR="${OPENCODE_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/opencode}"
+
+# 1. Remove the installed files. Keep the skill directory if it has other files.
+rm -f "$CONFIG_DIR/agents/reviewer.md"
+rm -f "$CONFIG_DIR/agents/debugger.md"
+rm -f "$CONFIG_DIR/agents/implementer.md"
+rm -f "$CONFIG_DIR/skills/subagent-orchestration/SKILL.md"
+rmdir "$CONFIG_DIR/skills/subagent-orchestration" 2>/dev/null || true
+
+# 2. Restore the oldest backup: it is the pre-install state before any upgrades.
+for f in agents/reviewer.md agents/debugger.md agents/implementer.md; do
+  backup="$(ls -1tr "$CONFIG_DIR/$f".bak.* 2>/dev/null | head -1 || true)"
+  [ -n "$backup" ] && cp "$backup" "$CONFIG_DIR/$f"
+done
+
+backup="$(ls -1tr "$CONFIG_DIR/skills/subagent-orchestration/SKILL.md".bak.* 2>/dev/null | head -1 || true)"
+[ -n "$backup" ] && cp "$backup" "$CONFIG_DIR/skills/subagent-orchestration/SKILL.md"
+
+# 3. Restore AGENTS.md from a backup, or remove the marked block if there is no backup.
+backup="$(ls -1tr "$CONFIG_DIR/AGENTS.md".bak.* 2>/dev/null | head -1 || true)"
+if [ -n "$backup" ]; then
+  cp "$backup" "$CONFIG_DIR/AGENTS.md"
+else
+  perl -0pi -e 's/<!-- subagent-auto-opencode:begin -->.*?<!-- subagent-auto-opencode:end -->\n?//s' "$CONFIG_DIR/AGENTS.md"
+  [ -s "$CONFIG_DIR/AGENTS.md" ] || rm -f "$CONFIG_DIR/AGENTS.md"
+fi
+
 opencode reload
 ```
+
+`install.sh` refuses symlinked destinations and symlinked parent directories, so stow/chezmoi users should reverse the copy in their dotfiles repository instead.
 
 ## Repository layout
 

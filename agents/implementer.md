@@ -2,9 +2,6 @@
 description: Writes and fixes code, runs tests, and leaves changes uncommitted. Use for non-trivial implementation tasks.
 mode: subagent
 permissions:
-  - action: "*"
-    resource: "*"
-    effect: allow
   - action: subagent
     resource: "*"
     effect: deny
@@ -16,6 +13,21 @@ permissions:
     effect: deny
   - action: shell
     resource: "git push*"
+    effect: deny
+  - action: shell
+    resource: "git add*"
+    effect: deny
+  - action: shell
+    resource: "git stage*"
+    effect: deny
+  - action: shell
+    resource: "git reset*"
+    effect: deny
+  - action: shell
+    resource: "git stash*"
+    effect: deny
+  - action: shell
+    resource: "git rebase*"
     effect: deny
 ---
 
